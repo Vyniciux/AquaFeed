@@ -1,0 +1,35 @@
+<!DOCTYPE html><html>
+    <head><meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AquaFeed Setup</title></head>
+    <body style="font-family: Arial; text-align: center; margin-top: 30px; background-color: #f4f4f9;">
+    <div style="max-width: 400px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0px 0px 10px rgba(0,0,0,0.1);">
+    <h2>Configuração AquaFeed</h2>
+    <form action="/salvar" method="POST">
+    
+    <div style="margin-bottom: 12px; text-align: left;">
+      <label><b>Nome do Wi-Fi (SSID):</b></label><br>
+      <input type="text" name="ssid" style="width: 100%; padding: 8px; box-sizing: border-box;" required>
+    </div>
+
+    <div style="margin-bottom: 12px; text-align: left;">
+      <label><b>Senha do Wi-Fi:</b></label><br>
+      <input type="password" name="senha" style="width: 100%; padding: 8px; box-sizing: border-box;">
+    </div>
+
+    <div style="margin-bottom: 12px; text-align: left;">
+      <label><b>Link de Comunicação:</b></label><br>
+      <input type="text" name="link" style="width: 100%; padding: 8px; box-sizing: border-box;" required>
+    </div>
+
+    <div style="margin-bottom: 12px; text-align: left;">
+      <label><b>Intervalo entre alimentações (horas):</b></label><br>
+      <input type="number" name="intervalo" min="1" style="width: 100%; padding: 8px; box-sizing: border-box;" required>
+    </div>
+
+    <div style="margin-bottom: 20px; text-align: left;">
+      <label><b>Porcao de ração (1 a 3):</b></label><br>
+      <input type="number" name="porcao" min="1" max="3" style="width: 100%; padding: 8px; box-sizing: border-box;" required>
+    </div>
+
+    <input type="submit" value="Salvar" style="background-color: #28a745; color: white; border: none; padding: 12px 20px; width: 100%; border-radius: 4px; cursor: pointer; font-size: 16px;">
+    </form></div></body></html>
