@@ -64,7 +64,7 @@ esp_err_t salvar_post_handler(httpd_req_t *req) {
     char senha[64] = {0};
     char intervalo_str[10] = {0};
     char porcao_str[10] = {0};
-    char link[100] = {0};
+    char link[128] = {0};
 
     if (httpd_query_key_value(buf, "ssid", ssid, sizeof(ssid)) == ESP_OK &&
         httpd_query_key_value(buf, "intervalo", intervalo_str, sizeof(intervalo_str)) == ESP_OK &&
@@ -75,7 +75,6 @@ esp_err_t salvar_post_handler(httpd_req_t *req) {
 
         ESP_LOGI(TAG, "Parâmetros Recebidos:");
         ESP_LOGI(TAG, "SSID: %s | Intervalo: %sh | Porcao: %s", ssid, intervalo_str, porcao_str);
-        ESP_LOGI(TAG, "Senha: %s | link: %s", senha, link);
 
         // Guardar na memória não volátil
         nvs_handle_t nvs_handle;
