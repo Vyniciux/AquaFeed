@@ -5,15 +5,17 @@
 #include "esp_http_server.h"
 #include "nvs_flash.h"
 #include "nvs.h"
+
 #include "web_server.h"
+#include "dns_server.h"
 
 static const char *TAG = "WEB_SERVER";
 
 extern volatile bool configuracao_concluida; // Acessa a flag definida na main
 
-const char* html_page = 
-i   "<!DOCTYPE html><html>"
-    "<head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+const char* html_page = // Página HTML de configuração 
+    "<!DOCTYPE html><html>"
+    "<head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" charset=\"UTF-8\">"
     "<title>AquaFeed Setup</title></head>"
     "<body style=\"font-family: Arial; text-align: center; margin-top: 30px; background-color: #f4f4f9;\">"
     "<div style=\"max-width: 400px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0px 0px 10px rgba(0,0,0,0.1);\">"
@@ -48,7 +50,7 @@ esp_err_t root_get_handler(httpd_req_t *req) {
 }
 
 esp_err_t salvar_post_handler(httpd_req_t *req) {
-    char buf[200];
+    char buf[400];
     int ret, remaining = req->content_len;
 
     int to_read = (remaining < sizeof(buf)) ? remaining : sizeof(buf);
@@ -73,8 +75,9 @@ esp_err_t salvar_post_handler(httpd_req_t *req) {
 
         ESP_LOGI(TAG, "Parâmetros Recebidos:");
         ESP_LOGI(TAG, "SSID: %s | Intervalo: %sh | Porcao: %s", ssid, intervalo_str, porcao_str);
+        ESP_LOGI(TAG, "Senha: %s | link: %s", senha, link);
 
-        // --- SALVAR NA NVS ---
+        // Guardar na memória não volátil
         nvs_handle_t nvs_handle;
         if (nvs_open("storage", NVS_READWRITE, &nvs_handle) == ESP_OK) {
             nvs_set_str(nvs_handle, "ssid", ssid);
@@ -98,8 +101,19 @@ esp_err_t salvar_post_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
+// Handler que captura /generate_204 (Android), /hotspot-detect.html (iOS),
+// isso faz com que o esp32 devolva a página de configuração
+esp_err_t http_404_error_handler(httpd_req_t *req, httpd_err_code_t err) {
+    httpd_resp_set_status(req, "302 Temporary Redirect");
+    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+    httpd_resp_send(req, "Redirecionando para configuracao do AquaFeed...", HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
 httpd_uri_t uri_get = { .uri = "/", .method = HTTP_GET, .handler = root_get_handler, .user_ctx = NULL };
 httpd_uri_t uri_post = { .uri = "/salvar", .method = HTTP_POST, .handler = salvar_post_handler, .user_ctx = NULL };
+
+static httpd_handle_t server = NULL;
 
 void start_wifi_ap_and_server(void) {
     // Inicializa o Wi-Fi em modo Access Point
@@ -115,9 +129,9 @@ void start_wifi_ap_and_server(void) {
             .ssid = "AquaFeed_Config",
             .ssid_len = strlen("AquaFeed_Config"),
             .channel = 1,
-            //.password = "12345678",
+            .password = "",
             .max_connection = 2,
-            .authmode = WIFI_AUTH_WPA2_PSK
+            .authmode = WIFI_AUTH_OPEN
         },
     };
 
@@ -126,13 +140,39 @@ void start_wifi_ap_and_server(void) {
     ESP_ERROR_CHECK(esp_wifi_start());
     ESP_LOGI(TAG, "Rede AquaFeed_Config criada.");
 
-    // 2. Inicia o servidor HTTP
-    httpd_handle_t server = NULL;
+    // Inicia o servidor HTTP
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     
     if (httpd_start(&server, &config) == ESP_OK) {
         httpd_register_uri_handler(server, &uri_get);
         httpd_register_uri_handler(server, &uri_post);
+
+	// Registra o redirecionamento automático do Captive Portal
+        httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, http_404_error_handler);
+        
+        // Inicia o servidor DNS na porta 53
+        start_dns_server();
+        
         ESP_LOGI(TAG, "Servidor Web iniciado para configuração.");
+    }
+}
+
+void stop_wifi_ap_and_server(void){
+    // Para o servidor DNS e encerra sua task
+    stop_dns_server();
+
+    // Para o servidor HTTP e libera os sockets
+    if (server != NULL) {
+        httpd_stop(server);
+        server = NULL;
+        ESP_LOGI(TAG, "Servidor HTTP encerrado.");
+    }
+
+    // Desliga o rádio Wi-Fi
+    esp_err_t err = esp_wifi_stop();
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Wi-Fi SoftAP desligado com sucesso.");
+    } else {
+        ESP_LOGE(TAG, "Erro ao desligar Wi-Fi: %s", esp_err_to_name(err));
     }
 }

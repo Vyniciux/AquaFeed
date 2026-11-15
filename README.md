@@ -41,7 +41,10 @@ Certifique-se de ter o ambiente de desenvolvimento ESP-IDF instalado e configura
 
 Clone o repositório:
 
-git clone https://github.com/seu-usuario/aquafeed.git
-cd aquafeed/projeto
-idf.py build
-idf.py flash monitor
+`git clone https://github.com/seu-usuario/aquafeed.git`
+
+`cd aquafeed/projeto`
+
+`idf.py build`
+
+`idf.py flash monitor`

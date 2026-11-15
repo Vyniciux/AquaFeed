@@ -51,7 +51,8 @@ void app_main(void) {
                 }
                 
                 ESP_LOGI(TAG, "Configuração recebida!");
-               	// Desligar o ap e ligar o wifi********* 
+               	// Desligar o ap e o wifi
+		stop_wifi_ap_and_server();
                 current_state = STATE_IDLE;
                 break;
 
