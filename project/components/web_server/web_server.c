@@ -8,6 +8,7 @@
 
 #include "web_server.h"
 #include "dns_server.h"
+#include "wifi_manager.h"
 
 static const char *TAG = "WEB_SERVER";
 
@@ -115,13 +116,9 @@ httpd_uri_t uri_post = { .uri = "/salvar", .method = HTTP_POST, .handler = salva
 static httpd_handle_t server = NULL;
 
 void start_wifi_ap_and_server(void) {
-    // Inicializa o Wi-Fi em modo Access Point
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    // Ativa o Wi-Fi em modo Access Point
+    init_radio();
     esp_netif_create_default_wifi_ap();
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
     wifi_config_t wifi_config = {
         .ap = {

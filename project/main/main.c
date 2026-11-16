@@ -10,6 +10,7 @@
 
 // Includes do projeto
 #include "web_server.h"
+#include "wifi_manager.h"
 #include "tests.h"
 
 #define PINO_BOTAO_MANUAL GPIO_NUM_0
@@ -124,16 +125,25 @@ void app_main(void) {
 					vTaskDelay(pdMS_TO_TICKS(500));
 				}
 				
-                current_state = STATE_IDLE; // Retorna para a espera
+                current_state = STATE_REPORTING; // Retorna para a espera
                 break;
 			}
 			
             case STATE_REPORTING: {
                 ESP_LOGI(TAG, "Estado: REPORTANDO");
-                // TODO: conectar_ao_wifi();
+                
+                // Está tudo mockado, ainda não puxo da configuração
+                conectar_wifi_sta("","");
                 // TODO: reunir_todas_as_informações();
                 // TODO: enviar_todos_todos_os_dados();
-                // TODO: desligar_wifi(); 
+                
+                enviar_mensagem_telegram("", 
+										"",
+										"Peixe hipotético tecnicamente alimentado!");
+										
+                vTaskDelay(pdMS_TO_TICKS(10000));
+                
+                desligar_wifi_sta();
                 current_state = STATE_IDLE; // Retorna para a espera
                 break;
             }
@@ -168,7 +178,7 @@ void inicializar_nvs(void){
 	uint64_t agora_us = esp_timer_get_time();
 	uint64_t tempo_passado_us = agora_us - ultimo_disparo_us;
 	uint64_t intervalo = intervalo_configurado_min * 60000000ULL;
-	if(intervalo_configurado_min == 0) intervalo = 180000000ULL;
+	if(intervalo_configurado_min == 0) intervalo = 3600000000ULL;
 	
 	if(tempo_passado_us > intervalo) return 0;
 	return intervalo - tempo_passado_us;
