@@ -7,6 +7,8 @@
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_timer.h"
+#include "hal/adc_types.h"
+#include "esp_adc/adc_oneshot.h"
 
 // Includes do projeto
 #include "web_server.h"
@@ -14,9 +16,14 @@
 #include "tests.h"
 
 #define PINO_BOTAO_MANUAL GPIO_NUM_0
-#define LED_PLACA GPIO_NUM_2
+#define LED_PLACA GPIO_NUM_2  // Led de alerta, setado como o da placa
+#define PINO_MOTOR GPIO_NUM_26 // Pino de controle do motor / ativação
+#define PINO_SENSOR_VCC GPIO_NUM_27 // Pino qua alimenta o sensor
+#define CANAL_SENSOR_ADC  ADC_CHANNEL_7 // Pino para leitura do sensor - GPIO 35 no ESP32
+#define MS_POR_PORCAO 250 // Tempo base por unidade de porção / 250ms
 
 static const char *TAG = "MAIN";
+static adc_oneshot_unit_handle_t adc1_handle = NULL;
 
 // Estados do AquaFeed (Inicialmente)
 typedef enum {
@@ -41,8 +48,12 @@ static uint64_t intervalo_configurado_min = 0;
 void inicializar_nvs(void);
 void configurar_led(void);
 void configurar_botao_wakeup(void);
+void configurar_motor(void);
 int64_t tempo_restante(void);
 void uint32_para_binario(uint32_t valor, char *buffer);
+void configurar_sensor_nivel(void) ;
+int ler_sensor(void);
+void motor_liberar_porcao(int32_t porcao);
  
 void app_main(void) {
     ESP_LOGI(TAG, "Iniciando AquaFeed...");
@@ -51,6 +62,8 @@ void app_main(void) {
 	inicializar_nvs(); // Inicializa a memória não volátio
 	configurar_led();
 	configurar_botao_wakeup();
+	configurar_motor();
+	configurar_sensor_nivel();
 	
     // Loop principal (Máquina de Estados)
     while (1) {
@@ -114,18 +127,18 @@ void app_main(void) {
 			
             case STATE_FEEDING: {
                 ESP_LOGI(TAG, "Estado: ALIMENTANDO");
-                // TODO: motor_liberar_porcao();
-                // TODO: sensor_ler_nivel();
-                // TODO: camera_capturar_imagem();
-                // TODO: enviar_pacote_de_dados();
                 
-                // Pisca o led para visualizar o acionamento
-				for(int i=0; i < 25; i++){
-					gpio_set_level(LED_PLACA, i%2);
-					vTaskDelay(pdMS_TO_TICKS(500));
-				}
+                // Acende o LED indicador enquanto o motor estiver girando
+				gpio_set_level(LED_PLACA, 1);
 				
-                current_state = STATE_REPORTING; // Retorna para a espera
+				// Aciona o motor pelo tempo proporcional à porção configurada na NVS
+				motor_liberar_porcao((int32_t)2);
+				
+				// Apaga o LED indicador
+				gpio_set_level(LED_PLACA, 0);
+				
+                // Pula para parte de comunicação e envio dos dados
+                current_state = STATE_REPORTING; 
                 break;
 			}
 			
@@ -133,17 +146,22 @@ void app_main(void) {
                 ESP_LOGI(TAG, "Estado: REPORTANDO");
                 
                 // Está tudo mockado, ainda não puxo da configuração
-                conectar_wifi_sta("","");
-                // TODO: reunir_todas_as_informações();
-                // TODO: enviar_todos_todos_os_dados();
+                //conectar_wifi_sta("","");
                 
-                enviar_mensagem_telegram("", 
-										"",
-										"Peixe hipotético tecnicamente alimentado!");
+                // Lê o sensor óptico para esimar a quantidade de ração
+				int nivel = ler_sensor();
+                
+                // camera_capturar_imagem();
+
+                char msg [100] = "Peixe tecnicamente alimentado!";
+                
+                //enviar_mensagem_telegram("", 
+				//						"",
+				//						msg);
 										
-                vTaskDelay(pdMS_TO_TICKS(10000));
+                vTaskDelay(pdMS_TO_TICKS(1000));
                 
-                desligar_wifi_sta();
+                //desligar_wifi_sta();
                 current_state = STATE_IDLE; // Retorna para a espera
                 break;
             }
@@ -206,3 +224,80 @@ void uint32_para_binario(uint32_t valor, char *buffer) {
     }
     *buffer = '\0';
 }
+
+void configurar_motor(void) {
+    gpio_reset_pin(PINO_MOTOR);
+    gpio_set_direction(PINO_MOTOR, GPIO_MODE_OUTPUT);
+    gpio_set_level(PINO_MOTOR, 0); // Garante que o motor comece desligado
+}
+
+void motor_liberar_porcao(int32_t porcao) {
+
+    if (porcao <= 0) {
+        porcao = 1; 
+    }
+
+    uint32_t tempo_ligado_ms = (uint32_t)porcao * MS_POR_PORCAO;
+
+    // Limite máximo de segurança / 15 segundos
+    if (tempo_ligado_ms > 15000) {
+        tempo_ligado_ms = 15000;
+    }
+
+    ESP_LOGI(TAG, "Acionando motor por %lu ms (Porcao: %ld)...", tempo_ligado_ms, porcao);
+
+    // Liga os 3.3V
+    gpio_set_level(PINO_MOTOR, 1);
+
+    // Aguarda o tempo da dosagem
+    vTaskDelay(pdMS_TO_TICKS(tempo_ligado_ms));
+
+    gpio_set_level(PINO_MOTOR, 0);
+
+    ESP_LOGI(TAG, "Dosagem concluida. Motor desligado.");
+}
+
+void configurar_sensor_nivel(void) {
+   // Configura o pino de alimentação do sensor 
+    gpio_reset_pin(PINO_SENSOR_VCC);
+    gpio_set_direction(PINO_SENSOR_VCC, GPIO_MODE_OUTPUT);
+    gpio_set_level(PINO_SENSOR_VCC, 0);
+
+    // Inicializa a unidade ADC1
+    adc_oneshot_unit_init_cfg_t init_config = {
+        .unit_id = ADC_UNIT_1,
+    };
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&init_config, &adc1_handle));
+
+    // Configura o canal 5 (GPIO 33) para ler até ~3.3V
+    adc_oneshot_chan_cfg_t config = {
+        .bitwidth = ADC_BITWIDTH_DEFAULT, // Resolução de 12 bits (0 a 4095)
+        .atten = ADC_ATTEN_DB_12,
+    };
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, CANAL_SENSOR_ADC, &config));
+}
+
+int ler_sensor(void) {
+    // Liga o sensor e aguarda estabilizar
+    gpio_set_level(PINO_SENSOR_VCC, 1);
+    vTaskDelay(pdMS_TO_TICKS(15));
+
+    int soma = 0;
+    int leitura = 0;
+
+    for (int i = 0; i < 10; i++) {
+		// Lê o valor bruto médio (0 a 4095) e desliga o sensor
+        ESP_ERROR_CHECK(adc_oneshot_read(adc1_handle, CANAL_SENSOR_ADC, &leitura));
+        soma += leitura;
+        ESP_LOGI(TAG, "Leitura ADC (%d/10): %d", i, leitura);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
+    // Desliga o sensor 
+    gpio_set_level(PINO_SENSOR_VCC, 0);
+
+    int media = soma / 10;
+    ESP_LOGI(TAG, "Leitura ADC (GPIO 33): %d", media);
+    return media;
+}
+
