@@ -9,13 +9,15 @@
 #include "esp_timer.h"
 #include "hal/adc_types.h"
 #include "esp_adc/adc_oneshot.h"
+#include "esp_camera.h"
 
 // Includes do projeto
 #include "web_server.h"
 #include "wifi_manager.h"
 #include "tests.h"
+#include "camera.h"
 
-#define PINO_BOTAO_MANUAL GPIO_NUM_0
+#define PINO_BOTAO_MANUAL GPIO_NUM_14
 #define LED_PLACA GPIO_NUM_2  // Led de alerta, setado como o da placa
 #define PINO_MOTOR GPIO_NUM_26 // Pino de controle do motor / ativação
 #define PINO_SENSOR_VCC GPIO_NUM_27 // Pino qua alimenta o sensor
@@ -60,11 +62,12 @@ void app_main(void) {
     current_state = STATE_IDLE;
 
 	inicializar_nvs(); // Inicializa a memória não volátio
-	configurar_led();
+	//configurar_led();
 	configurar_botao_wakeup();
-	configurar_motor();
-	configurar_sensor_nivel();
-	
+	//configurar_motor();
+	//configurar_sensor_nivel();
+	inicializar_camera();
+    
     // Loop principal (Máquina de Estados)
     while (1) {
         switch (current_state) {
@@ -128,6 +131,7 @@ void app_main(void) {
             case STATE_FEEDING: {
                 ESP_LOGI(TAG, "Estado: ALIMENTANDO");
                 
+                /*
                 // Acende o LED indicador enquanto o motor estiver girando
 				gpio_set_level(LED_PLACA, 1);
 				
@@ -136,6 +140,7 @@ void app_main(void) {
 				
 				// Apaga o LED indicador
 				gpio_set_level(LED_PLACA, 0);
+                */
 				
                 // Pula para parte de comunicação e envio dos dados
                 current_state = STATE_REPORTING; 
@@ -146,22 +151,33 @@ void app_main(void) {
                 ESP_LOGI(TAG, "Estado: REPORTANDO");
                 
                 // Está tudo mockado, ainda não puxo da configuração
-                //conectar_wifi_sta("","");
+                conectar_wifi_sta("i.NET_Fibra Marcio","aleatorio");
                 
                 // Lê o sensor óptico para esimar a quantidade de ração
-				int nivel = ler_sensor();
+				//int nivel = ler_sensor();
                 
-                // camera_capturar_imagem();
+                camera_fb_t *imagem;
+                capturar_imagem(&imagem);  
 
                 char msg [100] = "Peixe tecnicamente alimentado!";
                 
-                //enviar_mensagem_telegram("", 
-				//						"",
-				//						msg);
+                enviar_mensagem_telegram("9242314735:AAElcSHSGMJWykJl7N7Gia4CXh60mykZC-Y", 
+                                        "1232426224",
+                                        msg);  
+                                        
+                    
+                
+                enviar_foto_telegram("9242314735:AAElcSHSGMJWykJl7N7Gia4CXh60mykZC-Y", 
+                                        "1232426224",
+                                        "",
+                                        imagem);  
 										
                 vTaskDelay(pdMS_TO_TICKS(1000));
                 
-                //desligar_wifi_sta();
+                esp_camera_fb_return(imagem);
+                
+                desligar_wifi_sta();
+                
                 current_state = STATE_IDLE; // Retorna para a espera
                 break;
             }

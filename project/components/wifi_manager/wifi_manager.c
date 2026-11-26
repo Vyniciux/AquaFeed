@@ -9,12 +9,18 @@
 #include <string.h>
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
+#include "esp_camera.h"
+#include "esp_heap_caps.h"
 
 #include "wifi_manager.h"
 
 static const char *TAG = "WIFI_MANAGER";
 
 #define MAX_TENTATIVAS_RECONEXAO 5
+
+#define BOUNDARY "ESP32CamAquaFeedBoundary12345"
+
+
 
 // Bits de controle do EventGroup
 #define WIFI_CONNECTED_BIT BIT0
@@ -25,6 +31,11 @@ static esp_netif_t *sta_netif = NULL;
 static int s_retry_num = 0;
 static bool radio_inicializado = false;
 static bool sta_inicializado = false;
+
+typedef struct {
+    char buf[512];
+    int len;
+} tg_resp_t;
 
 // Tratador de eventos assíncronos do Wi-Fi e do IP
 static void event_handler(void *arg, esp_event_base_t event_base,
@@ -50,6 +61,20 @@ static void event_handler(void *arg, esp_event_base_t event_base,
         s_retry_num = 0;
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
     }
+}
+
+static esp_err_t tg_photo_event_handler(esp_http_client_event_t *evt) {
+    tg_resp_t *resp = (tg_resp_t *)evt->user_data;
+    if (evt->event_id == HTTP_EVENT_ON_DATA && resp && evt->data_len > 0) {
+        int espaco = (int)sizeof(resp->buf) - 1 - resp->len;
+        if (espaco > 0) {
+            int copiar = evt->data_len < espaco ? evt->data_len : espaco;
+            memcpy(resp->buf + resp->len, evt->data, copiar);
+            resp->len += copiar;
+            resp->buf[resp->len] = '\0';
+        }
+    }
+    return ESP_OK;
 }
 
 void init_radio(void){    
@@ -141,6 +166,7 @@ void desligar_wifi_sta(void) {
     }
 }
 
+// Envia mensagens para o telegram
 bool enviar_mensagem_telegram(const char *bot_token, const char *chat_id, const char *mensagem) {
     char url[256];
     char payload[512];
@@ -186,4 +212,110 @@ bool enviar_mensagem_telegram(const char *bot_token, const char *chat_id, const 
     // Libera os sockets e buffers TLS 
     esp_http_client_cleanup(client);
     return sucesso;
+}
+
+bool enviar_foto_telegram(const char *bot_token, const char *chat_id,
+                          const char *legenda, camera_fb_t *fb) {
+    if (!fb || !fb->buf || fb->len < 4 || !bot_token || !chat_id) {
+        ESP_LOGE(TAG, "Parametros ou frame buffer invalidos");
+        return false;
+    }
+
+    // Valida inicio JPEG (SOI: FF D8)
+    if (fb->buf[0] != 0xFF || fb->buf[1] != 0xD8) {
+        ESP_LOGE(TAG, "Cabecalho JPEG invalido! Inicio=%02X%02X", fb->buf[0], fb->buf[1]);
+        return false;
+    }
+
+    // Procura o marcador real de fim (EOI: FF D9) ignorando padding 0x00 final
+    size_t jpeg_len_real = 0;
+    size_t limite_busca = (fb->len > 64) ? (fb->len - 64) : 2;
+    for (size_t i = fb->len - 1; i >= limite_busca; i--) {
+        if (fb->buf[i - 1] == 0xFF && fb->buf[i] == 0xD9) {
+            jpeg_len_real = i + 1;
+            break;
+        }
+    }
+
+    if (jpeg_len_real == 0) {
+        ESP_LOGE(TAG, "Marcador FF D9 ausente (frame truncado). Fim=%02X%02X",
+                 fb->buf[fb->len - 2], fb->buf[fb->len - 1]);
+        return false;
+    }
+
+    ESP_LOGI(TAG, "JPEG valido: tamanho buffer=%zu | tamanho real=%zu", fb->len, jpeg_len_real);
+
+    // Limpa espacos, tabs e quebras de linha do token e chat_id
+    char token_limpo[96] = {0};
+    char chat_limpo[32] = {0};
+    strncpy(token_limpo, bot_token, sizeof(token_limpo) - 1);
+    strncpy(chat_limpo, chat_id, sizeof(chat_limpo) - 1);
+    token_limpo[strcspn(token_limpo, "\r\n\t ")] = '\0';
+    chat_limpo[strcspn(chat_limpo, "\r\n\t ")] = '\0';
+
+    char url[180];
+    snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/sendPhoto", token_limpo);
+
+    // Monta cabecalho e rodape multipart
+    char header_parte1[512];
+    int header_len = snprintf(
+        header_parte1, sizeof(header_parte1),
+        "--" BOUNDARY "\r\n"
+        "Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n"
+        "%s\r\n"
+        "--" BOUNDARY "\r\n"
+        "Content-Disposition: form-data; name=\"caption\"\r\n\r\n"
+        "%s\r\n"
+        "--" BOUNDARY "\r\n"
+        "Content-Disposition: form-data; name=\"photo\"; filename=\"aquafeed.jpg\"\r\n"
+        "Content-Type: image/jpeg\r\n\r\n",
+        chat_limpo, (legenda && legenda[0] != '\0') ? legenda : "\xF0\x9F\x90\xA0 \xE2\x9C\x85"
+    );
+
+    const char *footer_parte3 = "\r\n--" BOUNDARY "--\r\n";
+    int footer_len = strlen(footer_parte3);
+    size_t total_len = header_len + fb->len + footer_len;
+
+    // 4. Aloca o pacote completo na PSRAM (4 MB disponiveis)
+    uint8_t *payload = heap_caps_malloc(total_len, MALLOC_CAP_SPIRAM);
+    if (!payload) {
+        ESP_LOGE(TAG, "Falha ao alocar %zu bytes na PSRAM", total_len);
+        return false;
+    }
+
+    memcpy(payload, header_parte1, header_len);
+    memcpy(payload + header_len, fb->buf, fb->len);
+    memcpy(payload + header_len + fb->len, footer_parte3, footer_len);
+
+    tg_resp_t resp = {0};
+    esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .event_handler = tg_photo_event_handler,
+        .user_data = &resp,
+        .timeout_ms = 20000,
+    };
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) {
+        free(payload);
+        return false;
+    }
+
+    char content_type[72];
+    snprintf(content_type, sizeof(content_type), "multipart/form-data; boundary=%s", BOUNDARY);
+    esp_http_client_set_header(client, "Content-Type", content_type);
+    esp_http_client_set_post_field(client, (const char *)payload, total_len);
+
+    esp_err_t err = esp_http_client_perform(client);
+    int status_code = esp_http_client_get_status_code(client);
+
+    ESP_LOGI(TAG, "sendPhoto -> err=%s | HTTP Status=%d | Resp=%s",
+             esp_err_to_name(err), status_code, resp.len > 0 ? resp.buf : "(vazia)");
+
+    esp_http_client_cleanup(client);
+    free(payload);
+
+    return (err == ESP_OK && status_code == 200);
 }
