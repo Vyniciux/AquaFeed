@@ -18,6 +18,11 @@
 #include "tests.h"
 #include "camera.h"
 
+// Valores obtidos na calibracao fisica do reservatorio
+#define SENSOR_CAL_MIN    1100    // Reservatorio vazio (0%)
+#define SENSOR_CAL_MEDIO  350   // Reservatorio pela metade (50%)
+#define SENSOR_CAL_MAX    80  // Reservatorio cheio (100%)
+
 #define PINO_BOTAO_MANUAL GPIO_NUM_14
 #define LED_PLACA GPIO_NUM_4  // Led de alerta, setado como o da placa
 #define PINO_MOTOR GPIO_NUM_13 // Pino de controle do motor / ativação
@@ -36,6 +41,15 @@ typedef enum {
     STATE_REPORTING			// Junta as informações e manda pro usuário
 } aquafeed_state_t;
 
+typedef struct {
+    char ssid[32];
+    char senha[64];
+    char email[64];
+    char senha_conta[64];
+    int32_t intervalo;
+    int32_t porcao;
+} dados_aquafeed_t;
+
 aquafeed_state_t current_state = STATE_INIT;
 
 // Variável que sinaliza que a configuração terminou
@@ -53,14 +67,15 @@ void configurar_led(void);
 void configurar_botao_wakeup(void);
 void configurar_motor(void);
 void configurar_sensor(void);
-int64_t tempo_restante(void);
+int64_t tempo_restante(uint64_t intervalo);
 void uint32_para_binario(uint32_t valor, char *buffer);
 int ler_sensor(void);
 void motor_liberar_porcao(int32_t porcao);
+bool dispositivo_ja_configurado(void);
+void carregar_dados_nvs(dados_aquafeed_t *dados);
  
 void app_main(void) {
     ESP_LOGI(TAG, "Iniciando AquaFeed...");
-    current_state = STATE_IDLE;
 
 	inicializar_nvs(); // Inicializa a memória não volátio
     inicializar_camera();
@@ -70,6 +85,17 @@ void app_main(void) {
 	configurar_botao_wakeup();
 	configurar_motor();
     configurar_sensor();
+    
+    dados_aquafeed_t dados;
+    
+    if(dispositivo_ja_configurado()){
+        carregar_dados_nvs(&dados);
+        current_state = STATE_IDLE;
+        ESP_LOGI(TAG, "Dispositivo já configurado!");
+    }
+    else{
+        current_state = STATE_CONFIG;
+    }
     
     // Loop principal (Máquina de Estados)
     while (1) {
@@ -87,6 +113,7 @@ void app_main(void) {
                 }
               
                 test_memory(); // Teste 
+                carregar_dados_nvs(&dados); // Carrega os novos dados
                 
                 ESP_LOGI(TAG, "Configuração recebida!");
 				stop_wifi_ap_and_server();	// Desligar o ap e o wifi
@@ -98,7 +125,7 @@ void app_main(void) {
             case STATE_IDLE: {
                 ESP_LOGI(TAG, "Aguardando o próximo ciclo...");
                 
-                uint64_t contagem = tempo_restante();
+                uint64_t contagem = tempo_restante((uint64_t) dados.intervalo);
 				ESP_LOGI(TAG, "Tempo restante: %lld segundos", contagem / 1000000ULL);
 				
                 // Garante que o log acima termine de sair na serial antes de pausar os clocks
@@ -141,7 +168,7 @@ void app_main(void) {
 				gpio_set_level(LED_PLACA, 0);
                 
 				// Aciona o motor pelo tempo proporcional à porção configurada na NVS
-				motor_liberar_porcao((int32_t)2);
+				motor_liberar_porcao((int32_t)dados.porcao);
 				
                 // Pisca o LED indicador
 				gpio_set_level(LED_PLACA, 1);
@@ -165,11 +192,10 @@ void app_main(void) {
                     capturar_imagem(&imagem);  
                 }
                 
-                // Está tudo mockado, ainda não puxo da configuração
-                //conectar_wifi_sta("","");
+                conectar_wifi_sta(dados.ssid,dados.senha);
 
-                char msg [100] = "Peixes alimentados!";
-                snprintf(msg, sizeof(msg), "Peixe tecnicamente alimentado! sensor: %d", nivel);
+                char msg [100];
+                snprintf(msg, sizeof(msg), "Peixes alimentados!/n Nível do reservatório: %d%%", nivel);
                 ESP_LOGI(TAG,"%s", msg);
                 
                 enviar_mensagem_telegram("", 
@@ -221,15 +247,15 @@ void configurar_sensor(void){
     gpio_set_level(PINO_SENSOR_VCC, 0);
 }
 
- int64_t tempo_restante(void){
+ int64_t tempo_restante(uint64_t intervalo){
 	// Calcula o tempo para a próxima alimentação
 	uint64_t agora_us = esp_timer_get_time();
 	uint64_t tempo_passado_us = agora_us - ultimo_disparo_us;
-	uint64_t intervalo = intervalo_configurado_min * 60000000ULL;
-	if(intervalo_configurado_min == 0) intervalo = 3600000000ULL;
+	uint64_t intervalo_ticks = intervalo * 60000000ULL;
+	if(intervalo_ticks == 0) intervalo_ticks = 3600000000ULL;
 	
-	if(tempo_passado_us > intervalo) return 0;
-	return intervalo - tempo_passado_us;
+	if(tempo_passado_us > intervalo_ticks) return 0;
+	return intervalo_ticks - tempo_passado_us;
 }
 
 void configurar_botao_wakeup(void) {
@@ -320,7 +346,80 @@ int ler_sensor(void) {
 
     gpio_set_level(PINO_SENSOR_VCC, 0);
     adc_oneshot_del_unit(adc_handle); // Libera o ADC2 antes do Wi-Fi iniciar
+    
+    // Estimar o valor do tanque/reservatório
 
-    return media;
+    if (media <= 0) {
+        return 0;
+    }
+    // Trava nos extremos: leitura baixa = cheio (100%), leitura alta = vazio (0%)
+    if (media <= SENSOR_CAL_MIN) {
+        return 100;
+    }
+    if (media > SENSOR_CAL_MAX) {
+        return 0;
+    }
+    // Faixa superior (cheio -> metade): interpola de 100% (cal_min) ate 50% (cal_medio)
+    if (media <= SENSOR_CAL_MEDIO) {
+        return 100 - ((media - SENSOR_CAL_MIN) * 50) / (SENSOR_CAL_MEDIO - SENSOR_CAL_MIN);
+    }
+    // Faixa inferior (metade -> vazio): interpola de 50% (cal_medio) ate 0% (cal_max)
+    return 50 - ((media - SENSOR_CAL_MEDIO) * 50) / (SENSOR_CAL_MAX - SENSOR_CAL_MEDIO);
+
 }
 
+bool dispositivo_ja_configurado(void){
+    nvs_handle_t nvs_handle;
+    uint8_t configurado = 0;
+
+    if (nvs_open("storage", NVS_READONLY, &nvs_handle) != ESP_OK) {
+        return false;
+    }
+
+    esp_err_t err = nvs_get_u8(nvs_handle, "configurado", &configurado);
+    nvs_close(nvs_handle);
+
+    return (err == ESP_OK && configurado == 1);
+}
+
+void carregar_dados_nvs(dados_aquafeed_t *dados){
+    if (dados == NULL) {
+        return;
+    }
+    memset(dados, 0, sizeof(dados_aquafeed_t));
+
+    nvs_handle_t nvs_handle;
+    esp_err_t err = nvs_open("storage", NVS_READONLY, &nvs_handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Erro ao abrir NVS para leitura: %s", esp_err_to_name(err));
+        return;
+    }
+
+    // O tamanho precisa ser reatribuido antes de cada chamada de nvs_get_str
+    size_t tam = sizeof(dados->ssid);
+    nvs_get_str(nvs_handle, "ssid", dados->ssid, &tam);
+
+    tam = sizeof(dados->senha);
+    nvs_get_str(nvs_handle, "senha", dados->senha, &tam);
+
+    tam = sizeof(dados->email);
+    nvs_get_str(nvs_handle, "email", dados->email, &tam);
+
+    tam = sizeof(dados->senha_conta);
+    nvs_get_str(nvs_handle, "senha_conta", dados->senha_conta, &tam);
+
+    if (nvs_get_i32(nvs_handle, "intervalo", &dados->intervalo) != ESP_OK) {
+        dados->intervalo = 4; // Valor de seguranca caso falhe
+    }
+
+    if (nvs_get_i32(nvs_handle, "porcao", &dados->porcao) != ESP_OK) {
+        dados->porcao = 1; // Valor de seguranca caso falhe
+    }
+
+    nvs_close(nvs_handle);
+
+    ESP_LOGI(TAG, "Dados carregados -> SSID: %s | Email: %s | Intervalo: %ldh | Porcao: %ld",
+             dados->ssid, dados->email, (long)dados->intervalo, (long)dados->porcao);
+
+    return;
+}

@@ -39,7 +39,7 @@ const char* html_page = // Página HTML de configuração
       "<input type=\"password\" name=\"senha_conta\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\" required>"
     "</div>"
     "<div style=\"margin-bottom: 12px; text-align: left;\">"
-      "<label><b>Intervalo entre alimentações (horas):</b></label><br>"
+      "<label><b>Intervalo entre alimentações (minutos):</b></label><br>"
       "<input type=\"number\" name=\"intervalo\" min=\"1\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\" required>"
     "</div>"
     "<div style=\"margin-bottom: 20px; text-align: left;\">"
@@ -113,6 +113,7 @@ esp_err_t salvar_post_handler(httpd_req_t *req) {
             nvs_set_str(nvs_handle, "senha_conta", senha_conta);
             nvs_set_i32(nvs_handle, "intervalo", atoi(intervalo_str));
             nvs_set_i32(nvs_handle, "porcao", atoi(porcao_str));
+            nvs_set_u8(nvs_handle, "configurado", 1); // Marca o dispositivo como configurado
             nvs_commit(nvs_handle);
             nvs_close(nvs_handle);
             ESP_LOGI(TAG, "Dados gravados na NVS com sucesso.");
