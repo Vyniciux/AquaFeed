@@ -11,6 +11,8 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_camera.h"
 #include "esp_adc/adc_oneshot.h"
+#include <time.h>
+#include "esp_netif_sntp.h"
 
 // Includes do projeto
 #include "web_server.h"
@@ -18,10 +20,10 @@
 #include "tests.h"
 #include "camera.h"
 
-// Valores obtidos na calibracao fisica do reservatorio
-#define SENSOR_CAL_MIN    1100    // Reservatorio vazio (0%)
-#define SENSOR_CAL_MEDIO  350   // Reservatorio pela metade (50%)
-#define SENSOR_CAL_MAX    80  // Reservatorio cheio (100%)
+// Valores lidos pelo ADC (quanto maior o numero, mais longe esta a racao)
+#define SENSOR_CAL_MIN    80     // Tanque cheio (100% de racao)
+#define SENSOR_CAL_MEDIO  350    // Tanque pela metade (50% de racao)
+#define SENSOR_CAL_MAX    1100   // Tanque vazio (0% de racao)
 
 #define PINO_BOTAO_MANUAL GPIO_NUM_14
 #define LED_PLACA GPIO_NUM_4  // Led de alerta, setado como o da placa
@@ -29,6 +31,8 @@
 #define PINO_SENSOR_VCC GPIO_NUM_15 // Pino que alimenta o sensor
 #define CANAL_SENSOR_ADC  ADC_CHANNEL_5 // Pino para leitura do sensor - GPIO 12 no ESP32-cam
 #define MS_POR_PORCAO 2000 // Tempo base por unidade de porção / 250ms
+
+#define servidor_url "http://192.168.0.108:5000"
 
 static const char *TAG = "MAIN";
 
@@ -73,6 +77,7 @@ int ler_sensor(void);
 void motor_liberar_porcao(int32_t porcao);
 bool dispositivo_ja_configurado(void);
 void carregar_dados_nvs(dados_aquafeed_t *dados);
+void obter_data_hora_automatica(int32_t intervalo_horas, char *hora, char *data, char *proxima);
  
 void app_main(void) {
     ESP_LOGI(TAG, "Iniciando AquaFeed...");
@@ -96,6 +101,8 @@ void app_main(void) {
     else{
         current_state = STATE_CONFIG;
     }
+    
+    test_memory();
     
     // Loop principal (Máquina de Estados)
     while (1) {
@@ -188,26 +195,53 @@ void app_main(void) {
 				int nivel = ler_sensor();
                 
                 camera_fb_t *imagem = NULL;
-                if(camera_inicializada == true) {
-                    capturar_imagem(&imagem);  
-                }
                 
-                conectar_wifi_sta(dados.ssid,dados.senha);
+                //conectar_wifi_sta(dados.ssid,dados.senha);
+                conectar_wifi_sta("i.NET_Fibra Marcio","aleatorio");
+                //conectar_wifi_sta("CINGUESTS","acessocin");
 
-                char msg [100];
+                // Comunicação por telegram
+                /*char msg [100];
                 snprintf(msg, sizeof(msg), "Peixes alimentados!/n Nível do reservatório: %d%%", nivel);
                 ESP_LOGI(TAG,"%s", msg);
                 
                 enviar_mensagem_telegram("", 
                                         "",
                                         msg);  
-                                        
+                
+                        capturar_imagem(&imagem);
                 if (imagem != NULL) {
                     enviar_foto_telegram("", 
                         "",
                         "",
                         imagem); 
                     esp_camera_fb_return(imagem);
+                }*/
+                
+                char hora_atual[6];
+                char data_atual[6];
+                char proxima_hora[6];
+                obter_data_hora_automatica(dados.intervalo, hora_atual, data_atual, proxima_hora);
+                
+                // Comunicação por plataforma
+                enviar_dados_site(servidor_url, 
+                                  dados.email, 
+                                  dados.senha_conta,
+                                  hora_atual,
+                                  data_atual,
+                                  nivel,
+                                  msg,
+                                  proxima_hora);
+                              
+                for(int i = 0; i < 3; i++){
+                    capturar_imagem(&imagem);  
+                    enviar_foto_site(servidor_url, 
+                                     dados.email, 
+                                     dados.senha_conta,
+                                     i+1,
+                                     imagem);
+                    vTaskDelay(pdMS_TO_TICKS(5000));
+                    esp_camera_fb_return(imagem); 
                 }
                 
                 desligar_wifi_sta();
@@ -422,4 +456,42 @@ void carregar_dados_nvs(dados_aquafeed_t *dados){
              dados->ssid, dados->email, (long)dados->intervalo, (long)dados->porcao);
 
     return;
+}
+
+void obter_data_hora_automatica(int32_t intervalo_horas, char *hora, char *data, char *proxima) {
+    setenv("TZ", "<-03>3", 1);
+    tzset();
+
+    time_t agora = 0;
+    struct tm info_tempo = {0};
+    time(&agora);
+    localtime_r(&agora, &info_tempo);
+
+    // Sincroniza pela internet apenas se o relogio ainda nao estiver atualizado
+    if (info_tempo.tm_year < (2026 - 1900)) {
+        esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("a.st1.ntp.br");
+        esp_netif_sntp_init(&config);
+        esp_netif_sntp_sync_wait(pdMS_TO_TICKS(8000));
+        esp_netif_sntp_deinit();
+
+        time(&agora);
+        localtime_r(&agora, &info_tempo);
+    }
+
+    // Fallback caso esteja sem acesso a internet
+    if (info_tempo.tm_year < (2026 - 1900)) {
+        strcpy(hora, "00:00");
+        strcpy(data, "01/01");
+        strcpy(proxima, "00:00");
+        return;
+    }
+
+    strftime(hora, 6, "%H:%M", &info_tempo);
+    strftime(data, 6, "%d/%m", &info_tempo);
+
+    // Soma o intervalo em horas (3600 em horas e 60 para minutos)
+    time_t futuro = agora + (intervalo_horas * 60);
+    struct tm info_futuro = {0};
+    localtime_r(&futuro, &info_futuro);
+    strftime(proxima, 6, "%H:%M", &info_futuro);
 }

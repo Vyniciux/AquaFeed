@@ -319,3 +319,153 @@ bool enviar_foto_telegram(const char *bot_token, const char *chat_id,
 
     return (err == ESP_OK && status_code == 200);
 }
+
+// Envia os dados de telemetria em JSON para /api/device/dados
+bool enviar_dados_site(const char *servidor_url, const char *email, const char *password,
+                       const char *horario, const char *data, int nivel,
+                       const char *aviso, const char *proxima_alimentacao) {
+    if (!servidor_url || !email || !password || !horario || !data || !proxima_alimentacao) {
+        ESP_LOGE(TAG, "Parametros invalidos para enviar_dados_site");
+        return false;
+    }
+
+    char url[256];
+    char payload[512];
+
+    snprintf(url, sizeof(url), "%s/api/device/dados", servidor_url);
+
+    snprintf(payload, sizeof(payload),
+             "{\"email\":\"%s\",\"password\":\"%s\",\"horario\":\"%s\","
+             "\"data\":\"%s\",\"nivel\":%d,\"aviso\":\"%s\",\"proxima_alimentacao\":\"%s\"}",
+             email,
+             password,
+             horario,
+             data,
+             nivel,
+             (aviso != NULL) ? aviso : "",
+             proxima_alimentacao);
+
+    tg_resp_t resp = {0};
+    esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .event_handler = tg_photo_event_handler,
+        .user_data = &resp,
+        .timeout_ms = 10000,
+    };
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == NULL) {
+        ESP_LOGE(TAG, "Falha ao inicializar cliente HTTP para o site");
+        return false;
+    }
+
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_post_field(client, payload, strlen(payload));
+
+    esp_err_t err = esp_http_client_perform(client);
+    int status_code = esp_http_client_get_status_code(client);
+
+    ESP_LOGI(TAG, "Site /dados -> err=%s | HTTP Status=%d | Resp=%s",
+             esp_err_to_name(err), status_code, resp.len > 0 ? resp.buf : "(vazia)");
+
+    esp_http_client_cleanup(client);
+    return (err == ESP_OK && (status_code == 200 || status_code == 201));
+}
+
+// Envia uma foto individual (indice 1, 2 ou 3) para /api/device/fotos
+bool enviar_foto_site(const char *servidor_url, const char *email, const char *password,
+                      int indice, camera_fb_t *fb) {
+    if (!servidor_url || !email || !password || !fb || !fb->buf || fb->len < 4) {
+        ESP_LOGE(TAG, "Parametros ou frame buffer invalidos para enviar_foto_site");
+        return false;
+    }
+
+    // Valida inicio JPEG (SOI: FF D8)
+    if (fb->buf[0] != 0xFF || fb->buf[1] != 0xD8) {
+        ESP_LOGE(TAG, "Cabecalho JPEG invalido! Inicio=%02X%02X", fb->buf[0], fb->buf[1]);
+        return false;
+    }
+
+    // Procura o marcador real de fim (EOI: FF D9) ignorando padding 0x00 final
+    size_t jpeg_len_real = 0;
+    size_t limite_busca = (fb->len > 64) ? (fb->len - 64) : 2;
+    for (size_t i = fb->len - 1; i >= limite_busca; i--) {
+        if (fb->buf[i - 1] == 0xFF && fb->buf[i] == 0xD9) {
+            jpeg_len_real = i + 1;
+            break;
+        }
+    }
+
+    if (jpeg_len_real == 0) {
+        ESP_LOGE(TAG, "Marcador FF D9 ausente (frame truncado). Fim=%02X%02X",
+                 fb->buf[fb->len - 2], fb->buf[fb->len - 1]);
+        return false;
+    }
+
+    char url[256];
+    snprintf(url, sizeof(url), "%s/api/device/fotos", servidor_url);
+
+    // Monta o cabecalho multipart com os campos "indice" e "foto"
+    char header_parte1[512];
+    int header_len = snprintf(
+        header_parte1, sizeof(header_parte1),
+        "--" BOUNDARY "\r\n"
+        "Content-Disposition: form-data; name=\"indice\"\r\n\r\n"
+        "%d\r\n"
+        "--" BOUNDARY "\r\n"
+        "Content-Disposition: form-data; name=\"foto\"; filename=\"peixe%d.jpg\"\r\n"
+        "Content-Type: image/jpeg\r\n\r\n",
+        indice, indice
+    );
+
+    const char *footer_parte3 = "\r\n--" BOUNDARY "--\r\n";
+    int footer_len = strlen(footer_parte3);
+    size_t total_len = header_len + jpeg_len_real + footer_len;
+
+    // Aloca o pacote completo na PSRAM
+    uint8_t *payload = heap_caps_malloc(total_len, MALLOC_CAP_SPIRAM);
+    if (!payload) {
+        ESP_LOGE(TAG, "Falha ao alocar %zu bytes na PSRAM para foto %d", total_len, indice);
+        return false;
+    }
+
+    memcpy(payload, header_parte1, header_len);
+    memcpy(payload + header_len, fb->buf, jpeg_len_real);
+    memcpy(payload + header_len + jpeg_len_real, footer_parte3, footer_len);
+
+    tg_resp_t resp = {0};
+    esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .event_handler = tg_photo_event_handler,
+        .user_data = &resp,
+        .timeout_ms = 20000,
+    };
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) {
+        free(payload);
+        return false;
+    }
+
+    char content_type[72];
+    snprintf(content_type, sizeof(content_type), "multipart/form-data; boundary=%s", BOUNDARY);
+
+    // Credenciais nos headers X-Email e X-Password conforme especificado para ESP32
+    esp_http_client_set_header(client, "Content-Type", content_type);
+    esp_http_client_set_header(client, "X-Email", email);
+    esp_http_client_set_header(client, "X-Password", password);
+    esp_http_client_set_post_field(client, (const char *)payload, total_len);
+
+    esp_err_t err = esp_http_client_perform(client);
+    int status_code = esp_http_client_get_status_code(client);
+
+    ESP_LOGI(TAG, "Site /fotos (indice=%d) -> err=%s | HTTP Status=%d | Resp=%s",
+             indice, esp_err_to_name(err), status_code, resp.len > 0 ? resp.buf : "(vazia)");
+
+    esp_http_client_cleanup(client);
+    free(payload);
+
+    return (err == ESP_OK && (status_code == 200 || status_code == 201));
+}
