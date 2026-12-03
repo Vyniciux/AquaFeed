@@ -26,7 +26,7 @@ static const char *TAG = "CAMERA";
 #define CAM_PIN_HREF    23
 #define CAM_PIN_PCLK    22
 
-volatile bool camera_inicializada; // Acessa a flag definida na main
+extern volatile bool camera_inicializada; // Acessa a flag definida na main
 
 esp_err_t inicializar_camera(void) {
     camera_config_t config = {

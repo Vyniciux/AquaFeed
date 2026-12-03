@@ -10,6 +10,7 @@
 #include "hal/adc_types.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_camera.h"
+#include "esp_adc/adc_oneshot.h"
 
 // Includes do projeto
 #include "web_server.h"
@@ -18,14 +19,13 @@
 #include "camera.h"
 
 #define PINO_BOTAO_MANUAL GPIO_NUM_14
-#define LED_PLACA GPIO_NUM_2  // Led de alerta, setado como o da placa
-#define PINO_MOTOR GPIO_NUM_26 // Pino de controle do motor / ativação
-#define PINO_SENSOR_VCC GPIO_NUM_27 // Pino qua alimenta o sensor
-#define CANAL_SENSOR_ADC  ADC_CHANNEL_7 // Pino para leitura do sensor - GPIO 35 no ESP32
-#define MS_POR_PORCAO 250 // Tempo base por unidade de porção / 250ms
+#define LED_PLACA GPIO_NUM_4  // Led de alerta, setado como o da placa
+#define PINO_MOTOR GPIO_NUM_13 // Pino de controle do motor / ativação
+#define PINO_SENSOR_VCC GPIO_NUM_15 // Pino que alimenta o sensor
+#define CANAL_SENSOR_ADC  ADC_CHANNEL_5 // Pino para leitura do sensor - GPIO 12 no ESP32-cam
+#define MS_POR_PORCAO 2000 // Tempo base por unidade de porção / 250ms
 
 static const char *TAG = "MAIN";
-static adc_oneshot_unit_handle_t adc1_handle = NULL;
 
 // Estados do AquaFeed (Inicialmente)
 typedef enum {
@@ -41,6 +41,7 @@ aquafeed_state_t current_state = STATE_INIT;
 // Variável que sinaliza que a configuração terminou
 // volatile para garantir que o compilador mantenha a variável viva
 volatile bool configuracao_concluida = false;
+volatile bool camera_inicializada = false;
 
 // Variáveis para o calculo do intervalo de alimentação
 static uint64_t ultimo_disparo_us = 0;	
@@ -51,9 +52,9 @@ void inicializar_nvs(void);
 void configurar_led(void);
 void configurar_botao_wakeup(void);
 void configurar_motor(void);
+void configurar_sensor(void);
 int64_t tempo_restante(void);
 void uint32_para_binario(uint32_t valor, char *buffer);
-void configurar_sensor_nivel(void) ;
 int ler_sensor(void);
 void motor_liberar_porcao(int32_t porcao);
  
@@ -62,11 +63,13 @@ void app_main(void) {
     current_state = STATE_IDLE;
 
 	inicializar_nvs(); // Inicializa a memória não volátio
-	//configurar_led();
+    inicializar_camera();
+    
+    // Configurar pinos 
+	configurar_led();
 	configurar_botao_wakeup();
-	//configurar_motor();
-	//configurar_sensor_nivel();
-	inicializar_camera();
+	configurar_motor();
+    configurar_sensor();
     
     // Loop principal (Máquina de Estados)
     while (1) {
@@ -74,6 +77,7 @@ void app_main(void) {
             
             case STATE_CONFIG: {
                 ESP_LOGI(TAG, "Iniciando configuração do sistema!");
+                
                 // Inicia o Access Point e o Servidor Web
                 start_wifi_ap_and_server();
                 
@@ -131,16 +135,18 @@ void app_main(void) {
             case STATE_FEEDING: {
                 ESP_LOGI(TAG, "Estado: ALIMENTANDO");
                 
-                /*
-                // Acende o LED indicador enquanto o motor estiver girando
+                // Pisca o LED indicador
 				gpio_set_level(LED_PLACA, 1);
-				
+                vTaskDelay(pdMS_TO_TICKS(150));
+				gpio_set_level(LED_PLACA, 0);
+                
 				// Aciona o motor pelo tempo proporcional à porção configurada na NVS
 				motor_liberar_porcao((int32_t)2);
 				
-				// Apaga o LED indicador
+                // Pisca o LED indicador
+				gpio_set_level(LED_PLACA, 1);
+                vTaskDelay(pdMS_TO_TICKS(150));
 				gpio_set_level(LED_PLACA, 0);
-                */
 				
                 // Pula para parte de comunicação e envio dos dados
                 current_state = STATE_REPORTING; 
@@ -150,31 +156,33 @@ void app_main(void) {
             case STATE_REPORTING: {
                 ESP_LOGI(TAG, "Estado: REPORTANDO");
                 
-                // Está tudo mockado, ainda não puxo da configuração
-                conectar_wifi_sta("i.NET_Fibra Marcio","aleatorio");
-                
                 // Lê o sensor óptico para esimar a quantidade de ração
-				//int nivel = ler_sensor();
+                // Tem que ler antes do wifi por causa do pino do esp32-cam
+				int nivel = ler_sensor();
                 
-                camera_fb_t *imagem;
-                capturar_imagem(&imagem);  
+                camera_fb_t *imagem = NULL;
+                if(camera_inicializada == true) {
+                    capturar_imagem(&imagem);  
+                }
+                
+                // Está tudo mockado, ainda não puxo da configuração
+                //conectar_wifi_sta("","");
 
-                char msg [100] = "Peixe tecnicamente alimentado!";
+                char msg [100] = "Peixes alimentados!";
+                snprintf(msg, sizeof(msg), "Peixe tecnicamente alimentado! sensor: %d", nivel);
+                ESP_LOGI(TAG,"%s", msg);
                 
-                enviar_mensagem_telegram("9242314735:AAElcSHSGMJWykJl7N7Gia4CXh60mykZC-Y", 
-                                        "1232426224",
+                enviar_mensagem_telegram("", 
+                                        "",
                                         msg);  
                                         
-                    
-                
-                enviar_foto_telegram("9242314735:AAElcSHSGMJWykJl7N7Gia4CXh60mykZC-Y", 
-                                        "1232426224",
-                                        "",
-                                        imagem);  
-										
-                vTaskDelay(pdMS_TO_TICKS(1000));
-                
-                esp_camera_fb_return(imagem);
+                if (imagem != NULL) {
+                    enviar_foto_telegram("", 
+                        "",
+                        "",
+                        imagem); 
+                    esp_camera_fb_return(imagem);
+                }
                 
                 desligar_wifi_sta();
                 
@@ -205,6 +213,12 @@ void inicializar_nvs(void){
       ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+}
+
+void configurar_sensor(void){
+    gpio_reset_pin(PINO_SENSOR_VCC);
+    gpio_set_direction(PINO_SENSOR_VCC, GPIO_MODE_OUTPUT);
+    gpio_set_level(PINO_SENSOR_VCC, 0);
 }
 
  int64_t tempo_restante(void){
@@ -273,47 +287,40 @@ void motor_liberar_porcao(int32_t porcao) {
     ESP_LOGI(TAG, "Dosagem concluida. Motor desligado.");
 }
 
-void configurar_sensor_nivel(void) {
-   // Configura o pino de alimentação do sensor 
-    gpio_reset_pin(PINO_SENSOR_VCC);
-    gpio_set_direction(PINO_SENSOR_VCC, GPIO_MODE_OUTPUT);
-    gpio_set_level(PINO_SENSOR_VCC, 0);
-
-    // Inicializa a unidade ADC1
-    adc_oneshot_unit_init_cfg_t init_config = {
-        .unit_id = ADC_UNIT_1,
-    };
-    ESP_ERROR_CHECK(adc_oneshot_new_unit(&init_config, &adc1_handle));
-
-    // Configura o canal 5 (GPIO 33) para ler até ~3.3V
-    adc_oneshot_chan_cfg_t config = {
-        .bitwidth = ADC_BITWIDTH_DEFAULT, // Resolução de 12 bits (0 a 4095)
-        .atten = ADC_ATTEN_DB_12,
-    };
-    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, CANAL_SENSOR_ADC, &config));
-}
-
 int ler_sensor(void) {
-    // Liga o sensor e aguarda estabilizar
+    int leitura_off = 0;
+    int leitura_raw = -1;
+    adc_oneshot_unit_handle_t adc_handle = NULL;
+
+    adc_oneshot_unit_init_cfg_t init_config = {
+        .unit_id = ADC_UNIT_2,
+        .ulp_mode = ADC_ULP_MODE_DISABLE,
+    };
+    if (adc_oneshot_new_unit(&init_config, &adc_handle) != ESP_OK) {
+        return -1;
+    }
+
+    adc_oneshot_chan_cfg_t config = {
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+        .atten = ADC_ATTEN_DB_2_5, // Aumenta ~2,5x a sensibilidade (escala até ~1,25V)
+    };
+    adc_oneshot_config_channel(adc_handle, CANAL_SENSOR_ADC, &config);
+
+    // Liga o emissor IR e aguarda 15 ms para estabilizar
     gpio_set_level(PINO_SENSOR_VCC, 1);
     vTaskDelay(pdMS_TO_TICKS(15));
 
-    int soma = 0;
-    int leitura = 0;
-
+    int media = 0;
     for (int i = 0; i < 10; i++) {
-		// Lê o valor bruto médio (0 a 4095) e desliga o sensor
-        ESP_ERROR_CHECK(adc_oneshot_read(adc1_handle, CANAL_SENSOR_ADC, &leitura));
-        soma += leitura;
-        ESP_LOGI(TAG, "Leitura ADC (%d/10): %d", i, leitura);
-        vTaskDelay(pdMS_TO_TICKS(20));
+        adc_oneshot_read(adc_handle, CANAL_SENSOR_ADC, &leitura_raw);
+        media += leitura_raw;
+        vTaskDelay(pdMS_TO_TICKS(5));
     }
+    media /= 10;
 
-    // Desliga o sensor 
     gpio_set_level(PINO_SENSOR_VCC, 0);
+    adc_oneshot_del_unit(adc_handle); // Libera o ADC2 antes do Wi-Fi iniciar
 
-    int media = soma / 10;
-    ESP_LOGI(TAG, "Leitura ADC (GPIO 33): %d", media);
     return media;
 }
 

@@ -31,8 +31,12 @@ const char* html_page = // Página HTML de configuração
       "<input type=\"password\" name=\"senha\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\">"
     "</div>"
     "<div style=\"margin-bottom: 12px; text-align: left;\">"
-      "<label><b>Link de Comunicação:</b></label><br>"
-      "<input type=\"text\" name=\"link\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\" required>"
+      "<label><b>E-mail da Conta:</b></label><br>"
+      "<input type=\"email\" name=\"email\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\" required>"
+    "</div>"
+    "<div style=\"margin-bottom: 12px; text-align: left;\">"
+      "<label><b>Senha da Conta:</b></label><br>"
+      "<input type=\"password\" name=\"senha_conta\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\" required>"
     "</div>"
     "<div style=\"margin-bottom: 12px; text-align: left;\">"
       "<label><b>Intervalo entre alimentações (horas):</b></label><br>"
@@ -50,11 +54,28 @@ esp_err_t root_get_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
+static void url_decode(char *str) {
+    char *src = str, *dst = str;
+    while (*src) {
+        if (*src == '%' && isxdigit((unsigned char)src[1]) && isxdigit((unsigned char)src[2])) {
+            char hex[3] = { src[1], src[2], '\0' };
+            *dst++ = (char)strtol(hex, NULL, 16);
+            src += 3;
+        } else if (*src == '+') {
+            *dst++ = ' ';
+            src++;
+        } else {
+            *dst++ = *src++;
+        }
+    }
+    *dst = '\0';
+}
+
 esp_err_t salvar_post_handler(httpd_req_t *req) {
-    char buf[400];
+    char buf[512];
     int ret, remaining = req->content_len;
 
-    int to_read = (remaining < sizeof(buf)) ? remaining : sizeof(buf);
+    int to_read = (remaining < (int)sizeof(buf) - 1) ? remaining : (int)sizeof(buf) - 1;
 
     if ((ret = httpd_req_recv(req, buf, to_read)) <= 0) {
         return ESP_FAIL;
@@ -63,26 +84,33 @@ esp_err_t salvar_post_handler(httpd_req_t *req) {
     
     char ssid[32] = {0};
     char senha[64] = {0};
+    char email[64] = {0};
+    char senha_conta[64] = {0};
     char intervalo_str[10] = {0};
     char porcao_str[10] = {0};
-    char link[128] = {0};
 
     if (httpd_query_key_value(buf, "ssid", ssid, sizeof(ssid)) == ESP_OK &&
+        httpd_query_key_value(buf, "email", email, sizeof(email)) == ESP_OK &&
+        httpd_query_key_value(buf, "senha_conta", senha_conta, sizeof(senha_conta)) == ESP_OK &&
         httpd_query_key_value(buf, "intervalo", intervalo_str, sizeof(intervalo_str)) == ESP_OK &&
         httpd_query_key_value(buf, "porcao", porcao_str, sizeof(porcao_str)) == ESP_OK) {
-
+            
         httpd_query_key_value(buf, "senha", senha, sizeof(senha));
-        httpd_query_key_value(buf, "link", link, sizeof(link));
 
+        url_decode(ssid);
+        url_decode(senha);
+        url_decode(email);
+        url_decode(senha_conta);
+        
         ESP_LOGI(TAG, "Parâmetros Recebidos:");
-        ESP_LOGI(TAG, "SSID: %s | Intervalo: %sh | Porcao: %s", ssid, intervalo_str, porcao_str);
 
         // Guardar na memória não volátil
         nvs_handle_t nvs_handle;
         if (nvs_open("storage", NVS_READWRITE, &nvs_handle) == ESP_OK) {
             nvs_set_str(nvs_handle, "ssid", ssid);
             nvs_set_str(nvs_handle, "senha", senha);
-            nvs_set_str(nvs_handle, "link", link);
+            nvs_set_str(nvs_handle, "email", email);
+            nvs_set_str(nvs_handle, "senha_conta", senha_conta);
             nvs_set_i32(nvs_handle, "intervalo", atoi(intervalo_str));
             nvs_set_i32(nvs_handle, "porcao", atoi(porcao_str));
             nvs_commit(nvs_handle);
