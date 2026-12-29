@@ -31,12 +31,12 @@ const char* html_page = // Página HTML de configuração
       "<input type=\"password\" name=\"senha\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\">"
     "</div>"
     "<div style=\"margin-bottom: 12px; text-align: left;\">"
-      "<label><b>E-mail da Conta:</b></label><br>"
-      "<input type=\"email\" name=\"email\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\" required>"
+      "<label><b>Chat Token do bot:</b></label><br>"
+      "<input type=\"text\" name=\"bot_token\" pattern=\"-?[0-9]+\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\" required>"
     "</div>"
     "<div style=\"margin-bottom: 12px; text-align: left;\">"
-      "<label><b>Senha da Conta:</b></label><br>"
-      "<input type=\"password\" name=\"senha_conta\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\" required>"
+      "<label><b>Chat ID do Telegram:</b></label><br>"
+      "<input type=\"text\" name=\"chat_id\" pattern=\"-?[0-9]+\" placeholder=\"Ex: 1232426224\" style=\"width: 100%; padding: 8px; box-sizing: border-box;\" required>"
     "</div>"
     "<div style=\"margin-bottom: 12px; text-align: left;\">"
       "<label><b>Intervalo entre alimentações (minutos):</b></label><br>"
@@ -84,14 +84,14 @@ esp_err_t salvar_post_handler(httpd_req_t *req) {
     
     char ssid[32] = {0};
     char senha[64] = {0};
-    char email[64] = {0};
-    char senha_conta[64] = {0};
+    char bot_token[64] = {0};
+    char chat_id[32] = {0};
     char intervalo_str[10] = {0};
     char porcao_str[10] = {0};
 
     if (httpd_query_key_value(buf, "ssid", ssid, sizeof(ssid)) == ESP_OK &&
-        httpd_query_key_value(buf, "email", email, sizeof(email)) == ESP_OK &&
-        httpd_query_key_value(buf, "senha_conta", senha_conta, sizeof(senha_conta)) == ESP_OK &&
+        httpd_query_key_value(buf, "bot_token", bot_token, sizeof(bot_token)) == ESP_OK &&
+        httpd_query_key_value(buf, "chat_id", chat_id, sizeof(chat_id)) == ESP_OK &&
         httpd_query_key_value(buf, "intervalo", intervalo_str, sizeof(intervalo_str)) == ESP_OK &&
         httpd_query_key_value(buf, "porcao", porcao_str, sizeof(porcao_str)) == ESP_OK) {
             
@@ -99,8 +99,8 @@ esp_err_t salvar_post_handler(httpd_req_t *req) {
 
         url_decode(ssid);
         url_decode(senha);
-        url_decode(email);
-        url_decode(senha_conta);
+        url_decode(bot_token);
+        url_decode(chat_id);
         
         ESP_LOGI(TAG, "Parâmetros Recebidos:");
 
@@ -109,8 +109,8 @@ esp_err_t salvar_post_handler(httpd_req_t *req) {
         if (nvs_open("storage", NVS_READWRITE, &nvs_handle) == ESP_OK) {
             nvs_set_str(nvs_handle, "ssid", ssid);
             nvs_set_str(nvs_handle, "senha", senha);
-            nvs_set_str(nvs_handle, "email", email);
-            nvs_set_str(nvs_handle, "senha_conta", senha_conta);
+            nvs_set_str(nvs_handle, "bot_token", bot_token);
+            nvs_set_str(nvs_handle, "chat_id", chat_id);
             nvs_set_i32(nvs_handle, "intervalo", atoi(intervalo_str));
             nvs_set_i32(nvs_handle, "porcao", atoi(porcao_str));
             nvs_set_u8(nvs_handle, "configurado", 1); // Marca o dispositivo como configurado

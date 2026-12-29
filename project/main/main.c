@@ -20,19 +20,12 @@
 #include "tests.h"
 #include "camera.h"
 
-// Valores lidos pelo ADC (quanto maior o numero, mais longe esta a racao)
-#define SENSOR_CAL_MIN    80     // Tanque cheio (100% de racao)
-#define SENSOR_CAL_MEDIO  350    // Tanque pela metade (50% de racao)
-#define SENSOR_CAL_MAX    1100   // Tanque vazio (0% de racao)
-
-#define PINO_BOTAO_MANUAL GPIO_NUM_14
+#define PINO_BOTAO_MANUAL GPIO_NUM_14 // Ative em 0
 #define LED_PLACA GPIO_NUM_4  // Led de alerta, setado como o da placa
 #define PINO_MOTOR GPIO_NUM_13 // Pino de controle do motor / ativação
 #define PINO_SENSOR_VCC GPIO_NUM_15 // Pino que alimenta o sensor
 #define CANAL_SENSOR_ADC  ADC_CHANNEL_5 // Pino para leitura do sensor - GPIO 12 no ESP32-cam
-#define MS_POR_PORCAO 2000 // Tempo base por unidade de porção / 250ms
-
-#define servidor_url "http://192.168.0.108:5000"
+#define MS_POR_PORCAO 100 // Tempo base por unidade de porção / 250ms
 
 static const char *TAG = "MAIN";
 
@@ -48,8 +41,8 @@ typedef enum {
 typedef struct {
     char ssid[32];
     char senha[64];
-    char email[64];
-    char senha_conta[64];
+    char bot_token[64];
+    char chat_id[32];
     int32_t intervalo;
     int32_t porcao;
 } dados_aquafeed_t;
@@ -59,7 +52,6 @@ aquafeed_state_t current_state = STATE_INIT;
 // Variável que sinaliza que a configuração terminou
 // volatile para garantir que o compilador mantenha a variável viva
 volatile bool configuracao_concluida = false;
-volatile bool camera_inicializada = false;
 
 // Variáveis para o calculo do intervalo de alimentação
 static uint64_t ultimo_disparo_us = 0;	
@@ -83,7 +75,6 @@ void app_main(void) {
     ESP_LOGI(TAG, "Iniciando AquaFeed...");
 
 	inicializar_nvs(); // Inicializa a memória não volátio
-    inicializar_camera();
     
     // Configurar pinos 
 	configurar_led();
@@ -100,9 +91,17 @@ void app_main(void) {
     }
     else{
         current_state = STATE_CONFIG;
-    }
+    }   
     
     test_memory();
+				
+    // Pisca o LED indicador
+    for(int i = 0; i<3; i++){
+        gpio_set_level(LED_PLACA, 1);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        gpio_set_level(LED_PLACA, 0);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     
     // Loop principal (Máquina de Estados)
     while (1) {
@@ -119,7 +118,6 @@ void app_main(void) {
                     vTaskDelay(pdMS_TO_TICKS(500));
                 }
               
-                test_memory(); // Teste 
                 carregar_dados_nvs(&dados); // Carrega os novos dados
                 
                 ESP_LOGI(TAG, "Configuração recebida!");
@@ -138,30 +136,32 @@ void app_main(void) {
                 // Garante que o log acima termine de sair na serial antes de pausar os clocks
 				uart_wait_tx_idle_polling(CONFIG_ESP_CONSOLE_UART_NUM);
 			
-                // Cameça dormir e acorda na hora de alimentar
-				ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(contagem));
-				esp_light_sleep_start();
+                if(contagem > 0){
+                    // Cameça dormir e acorda na hora de alimentar
+                    ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(contagem));
+                    esp_light_sleep_start();
                 
-                // Continua após acordar
-				uint32_t causas = esp_sleep_get_wakeup_causes();
-				char causas_bin[70];
-				uint32_para_binario(causas, causas_bin);
-				ESP_LOGI(TAG, "Bitmask retornada pelo esp: %s", causas_bin);
-				
-                if (causas & (1U << ESP_SLEEP_WAKEUP_GPIO)) {
-                    ESP_LOGI(TAG, "Botão de alimentação pressionado!");
-                    // Aguarda soltar o botão + debounce para não disparar duas vezes seguidas
-                    while (gpio_get_level(PINO_BOTAO_MANUAL) == 0) {
-                        vTaskDelay(pdMS_TO_TICKS(50));
+                    // Continua após acordar
+                    uint32_t causas = esp_sleep_get_wakeup_causes();
+                    char causas_bin[70];
+                    uint32_para_binario(causas, causas_bin);
+                    ESP_LOGI(TAG, "Bitmask retornada pelo esp: %s", causas_bin);
+                    
+                    if (causas & (1U << ESP_SLEEP_WAKEUP_GPIO)) {
+                        ESP_LOGI(TAG, "Botão de alimentação pressionado!");
+                        // Aguarda soltar o botão + debounce para não disparar duas vezes seguidas
+                        while (gpio_get_level(PINO_BOTAO_MANUAL) == 0) {
+                            vTaskDelay(pdMS_TO_TICKS(50));
+                        }
+                        vTaskDelay(pdMS_TO_TICKS(200));
                     }
-                    vTaskDelay(pdMS_TO_TICKS(200));
-                    current_state = STATE_FEEDING;
-                }
-                else if (causas & (1U << ESP_SLEEP_WAKEUP_TIMER)) {
-                    ESP_LOGI(TAG, "Intervalo de espera acabou!");
-                    ultimo_disparo_us = esp_timer_get_time();
-                    current_state = STATE_FEEDING;
-                }
+                    else if (causas & (1U << ESP_SLEEP_WAKEUP_TIMER)) {
+                        ESP_LOGI(TAG, "Intervalo de espera acabou!");
+                        
+                    }
+                } 
+                
+                current_state = STATE_FEEDING;
                 
                 break;
 			}
@@ -171,17 +171,14 @@ void app_main(void) {
                 
                 // Pisca o LED indicador
 				gpio_set_level(LED_PLACA, 1);
-                vTaskDelay(pdMS_TO_TICKS(150));
+                vTaskDelay(pdMS_TO_TICKS(100));
 				gpio_set_level(LED_PLACA, 0);
                 
 				// Aciona o motor pelo tempo proporcional à porção configurada na NVS
 				motor_liberar_porcao((int32_t)dados.porcao);
 				
-                // Pisca o LED indicador
-				gpio_set_level(LED_PLACA, 1);
-                vTaskDelay(pdMS_TO_TICKS(150));
-				gpio_set_level(LED_PLACA, 0);
-				
+                ultimo_disparo_us = esp_timer_get_time();
+                
                 // Pula para parte de comunicação e envio dos dados
                 current_state = STATE_REPORTING; 
                 break;
@@ -190,58 +187,66 @@ void app_main(void) {
             case STATE_REPORTING: {
                 ESP_LOGI(TAG, "Estado: REPORTANDO");
                 
-                // Lê o sensor óptico para esimar a quantidade de ração
+                // Lê o sensor óptico para estimar a quantidade de ração
                 // Tem que ler antes do wifi por causa do pino do esp32-cam
 				int nivel = ler_sensor();
                 
-                camera_fb_t *imagem = NULL;
+                // Liga a câmera, tira a foto logo após cair a ração
+                inicializar_camera();
+                vTaskDelay(pdMS_TO_TICKS(3000));
                 
-                //conectar_wifi_sta(dados.ssid,dados.senha);
-                conectar_wifi_sta("i.NET_Fibra Marcio","aleatorio");
-                //conectar_wifi_sta("CINGUESTS","acessocin");
+                int numFotos = 2;
+                camera_fb_t fotos[numFotos];
 
-                // Comunicação por telegram
-                /*char msg [100];
-                snprintf(msg, sizeof(msg), "Peixes alimentados!/n Nível do reservatório: %d%%", nivel);
-                ESP_LOGI(TAG,"%s", msg);
-                
-                enviar_mensagem_telegram("", 
-                                        "",
-                                        msg);  
-                
-                        capturar_imagem(&imagem);
-                if (imagem != NULL) {
-                    enviar_foto_telegram("", 
-                        "",
-                        "",
-                        imagem); 
-                    esp_camera_fb_return(imagem);
-                }*/
-                
-                char hora_atual[6];
-                char data_atual[6];
-                char proxima_hora[6];
-                obter_data_hora_automatica(dados.intervalo, hora_atual, data_atual, proxima_hora);
-                
-                // Comunicação por plataforma
-                enviar_dados_site(servidor_url, 
-                                  dados.email, 
-                                  dados.senha_conta,
-                                  hora_atual,
-                                  data_atual,
-                                  nivel,
-                                  msg,
-                                  proxima_hora);
-                              
-                for(int i = 0; i < 3; i++){
-                    capturar_imagem(&imagem);  
-                    enviar_foto_site(servidor_url, 
-                                     dados.email, 
-                                     dados.senha_conta,
-                                     i+1,
-                                     imagem);
-                    vTaskDelay(pdMS_TO_TICKS(5000));
-                    esp_camera_fb_return(imagem); 
+                for (int i = 0; i < numFotos; i++) {
+                    // Acende o LED
+                    gpio_set_level(LED_PLACA, 1);
+                    vTaskDelay(pdMS_TO_TICKS(100));   
+                                     
+                    camera_fb_t *imagem = NULL;
+                    capturar_imagem(&imagem);
+                    gpio_set_level(LED_PLACA, 0);
+                    
+                    if (imagem != NULL && imagem->buf != NULL && imagem->len > 0) {
+                        fotos[i].buf = heap_caps_malloc(imagem->len, MALLOC_CAP_SPIRAM);
+                        if (fotos[i].buf != NULL) {
+                            memcpy(fotos[i].buf, imagem->buf, imagem->len);
+                            fotos[i].len = imagem->len;
+                        }
+                        esp_camera_fb_return(imagem); // Devolve o buffer ANTES de desligar a câmera
+                    }
+                    
+                    if (i < numFotos-1) {
+                        vTaskDelay(pdMS_TO_TICKS(3000));
+                    }
+                }
+
+                // Desliga a câmera ANTES de ligar o Wi-Fi 
+                esp_camera_deinit();
+        
+                // Conecta no Wi-Fi 
+                if (conectar_wifi_sta(dados.ssid, dados.senha)) {
+                    char hora_atual[6], data_atual[6], proxima_hora[6];
+                    obter_data_hora_automatica(dados.intervalo, hora_atual, data_atual, proxima_hora);
+
+                    char msg[100];
+                    snprintf(msg, sizeof(msg), "Peixes alimentados às %s!\nPróxima alimentação às %s\nNível do reservatório: %d%%", hora_atual, proxima_hora, nivel);
+                    ESP_LOGI(TAG, "%s", msg);
+
+                    // Envia texto e a foto para o Telegram
+                    enviar_mensagem_telegram(dados.bot_token,
+                                             dados.chat_id,
+                                             msg);
+                    
+                    for (int i = 0; i < numFotos; i++) {
+                        enviar_foto_telegram(dados.bot_token,
+                                             dados.chat_id,
+                                             "",
+                                             &fotos[i]);
+                    }
+                } 
+                else {
+                    ESP_LOGE(TAG, "Falha no Wi-Fi: descartando envio deste ciclo.");
                 }
                 
                 desligar_wifi_sta();
@@ -253,7 +258,6 @@ void app_main(void) {
             default: {
                 break;
             }
-            
 		}
 		
         vTaskDelay(pdMS_TO_TICKS(100)); // Previne o acionamento do Watchdog
@@ -362,19 +366,19 @@ int ler_sensor(void) {
 
     adc_oneshot_chan_cfg_t config = {
         .bitwidth = ADC_BITWIDTH_DEFAULT,
-        .atten = ADC_ATTEN_DB_2_5, // Aumenta ~2,5x a sensibilidade (escala até ~1,25V)
+        .atten = ADC_ATTEN_DB_12, // Permite ler ate ~3,1V sem saturar com o resistor de 82k
     };
     adc_oneshot_config_channel(adc_handle, CANAL_SENSOR_ADC, &config);
 
     // Liga o emissor IR e aguarda 15 ms para estabilizar
     gpio_set_level(PINO_SENSOR_VCC, 1);
-    vTaskDelay(pdMS_TO_TICKS(15));
+    vTaskDelay(pdMS_TO_TICKS(150));
 
     int media = 0;
     for (int i = 0; i < 10; i++) {
         adc_oneshot_read(adc_handle, CANAL_SENSOR_ADC, &leitura_raw);
         media += leitura_raw;
-        vTaskDelay(pdMS_TO_TICKS(5));
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
     media /= 10;
 
@@ -383,23 +387,27 @@ int ler_sensor(void) {
     
     // Estimar o valor do tanque/reservatório
 
+    ESP_LOGI(TAG, "Resultado sensor: %d",media);
+
     if (media <= 0) {
         return 0;
     }
+
+    // Valores reais: ~69 (cheio) e ~80 (vazio), com margem de 2 unidades nas pontas
+    const int CAL_CHEIO = 35;
+    const int CAL_VAZIO = 80;
+
     // Trava nos extremos: leitura baixa = cheio (100%), leitura alta = vazio (0%)
-    if (media <= SENSOR_CAL_MIN) {
+    if (media <= CAL_CHEIO) {
         return 100;
     }
-    if (media > SENSOR_CAL_MAX) {
+    if (media >= CAL_VAZIO) {
         return 0;
     }
-    // Faixa superior (cheio -> metade): interpola de 100% (cal_min) ate 50% (cal_medio)
-    if (media <= SENSOR_CAL_MEDIO) {
-        return 100 - ((media - SENSOR_CAL_MIN) * 50) / (SENSOR_CAL_MEDIO - SENSOR_CAL_MIN);
-    }
-    // Faixa inferior (metade -> vazio): interpola de 50% (cal_medio) ate 0% (cal_max)
-    return 50 - ((media - SENSOR_CAL_MEDIO) * 50) / (SENSOR_CAL_MAX - SENSOR_CAL_MEDIO);
 
+    // Interpola proporcionalmente de 100% (71) ate 0% (78)
+    return ((CAL_VAZIO - media) * 100) / (CAL_VAZIO - CAL_CHEIO);
+    
 }
 
 bool dispositivo_ja_configurado(void){
@@ -436,14 +444,14 @@ void carregar_dados_nvs(dados_aquafeed_t *dados){
     tam = sizeof(dados->senha);
     nvs_get_str(nvs_handle, "senha", dados->senha, &tam);
 
-    tam = sizeof(dados->email);
-    nvs_get_str(nvs_handle, "email", dados->email, &tam);
+    tam = sizeof(dados->bot_token);
+    nvs_get_str(nvs_handle, "bot_token", dados->bot_token, &tam);
 
-    tam = sizeof(dados->senha_conta);
-    nvs_get_str(nvs_handle, "senha_conta", dados->senha_conta, &tam);
+    tam = sizeof(dados->chat_id);
+    nvs_get_str(nvs_handle, "chat_id", dados->chat_id, &tam);
 
     if (nvs_get_i32(nvs_handle, "intervalo", &dados->intervalo) != ESP_OK) {
-        dados->intervalo = 4; // Valor de seguranca caso falhe
+        dados->intervalo = 480; // Valor de seguranca caso falhe
     }
 
     if (nvs_get_i32(nvs_handle, "porcao", &dados->porcao) != ESP_OK) {
@@ -451,9 +459,6 @@ void carregar_dados_nvs(dados_aquafeed_t *dados){
     }
 
     nvs_close(nvs_handle);
-
-    ESP_LOGI(TAG, "Dados carregados -> SSID: %s | Email: %s | Intervalo: %ldh | Porcao: %ld",
-             dados->ssid, dados->email, (long)dados->intervalo, (long)dados->porcao);
 
     return;
 }

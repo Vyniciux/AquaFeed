@@ -26,8 +26,6 @@ static const char *TAG = "CAMERA";
 #define CAM_PIN_HREF    23
 #define CAM_PIN_PCLK    22
 
-extern volatile bool camera_inicializada; // Acessa a flag definida na main
-
 esp_err_t inicializar_camera(void) {
     camera_config_t config = {
         .pin_pwdn = CAM_PIN_PWDN,
@@ -67,8 +65,7 @@ esp_err_t inicializar_camera(void) {
     }
     
     ESP_LOGI(TAG, "Camera inicializada com sucesso!");
-    camera_inicializada = true;
-    
+
     return ESP_OK;
 }
 
